@@ -1,4 +1,4 @@
-"""Proxy resolution for the Telegram provider.
+"""Proxy resolution for Telegram and Instagram.
 
 Direct MTProto (TCP to 149.154.x.x / 91.108.x.x) is blocked by some ISPs while
 the official apps keep working — they honour the Windows system proxy. This
@@ -20,37 +20,74 @@ module, providers/telegram.py as `from ..proxy import resolve_proxy`.
 from __future__ import annotations
 
 import urllib.parse
+import urllib.request
 from typing import Optional
 
 
-def _windows_system_proxy() -> Optional[dict]:
+def _windows_proxy_servers() -> dict[str, str]:
+    """Read the current user's manual WinINET proxy settings."""
     try:
         import winreg
     except ImportError:          # not on Windows
-        return None
+        return {}
     try:
-        key = winreg.OpenKey(
+        with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
-        enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
-        server,  _ = winreg.QueryValueEx(key, "ProxyServer")
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        ) as key:
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            if not enabled:
+                return {}
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
     except OSError:
+        return {}
+    if "=" not in server:
+        return {"http": server.strip(), "https": server.strip()}
+    entries = {}
+    for entry in server.split(";"):
+        name, _, value = entry.partition("=")
+        if value.strip():
+            entries[name.strip().lower()] = value.strip()
+    return entries
+
+
+def _windows_system_proxy() -> Optional[dict]:
+    # MTProto prefers SOCKS5, then falls back to HTTP CONNECT.
+    entries = _windows_proxy_servers()
+    for scheme, ptype in (("socks", "socks5"), ("https", "http"), ("http", "http")):
+        if entries.get(scheme):
+            return _addr(entries[scheme], ptype)
+    return None
+
+
+def https_proxy_url(setting: str, host: str) -> Optional[str]:
+    """Return a requests proxy URL. WinINET's https= is usually HTTP CONNECT."""
+    address = (setting or "").strip()
+    if address.lower() in ("none", "off", "direct"):
         return None
-    if not enabled or not server:
-        return None
-    # Plain "host:port" applies to every protocol. The per-protocol form is
-    # "http=h:p;https=h:p;socks=h:p" — prefer socks (assume SOCKS5: that is
-    # what the local proxy tools that register themselves here actually run),
-    # then fall back to HTTP CONNECT.
-    if "=" in server:
-        entries = dict(part.split("=", 1)
-                       for part in server.split(";") if "=" in part)
-        for scheme, ptype in (("socks", "socks5"), ("https", "http"),
-                              ("http", "http")):
-            if entries.get(scheme):
-                return _addr(entries[scheme], ptype)
-        return None
-    return _addr(server, "http")
+    scheme = "socks5h"
+    if not address:
+        entries = _windows_proxy_servers()
+        address = entries.get("https") or entries.get("socks")
+        if not address or urllib.request.proxy_bypass(host):
+            return None
+        if entries.get("https"):
+            scheme = "http"
+
+    # Resolve the API hostname at the proxy, even if local DNS is blocked.
+    if "://" not in address:
+        address = f"{scheme}://{address}"
+    try:
+        parsed = urllib.parse.urlsplit(address)
+        scheme = {"socks5": "socks5h", "socks4": "socks4a"}.get(
+            parsed.scheme, parsed.scheme)
+        if (scheme not in ("http", "https", "socks5h", "socks4a")
+                or not parsed.hostname or not parsed.port):
+            raise ValueError
+    except ValueError:
+        # A proxy URL may contain credentials.
+        raise ValueError("invalid HTTPS proxy setting (expected scheme://host:port)") from None
+    return parsed._replace(scheme=scheme).geturl()
 
 
 def _addr(hostport: str, ptype: str) -> Optional[dict]:

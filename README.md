@@ -93,6 +93,7 @@ Notes: the docs claim `video.get` needs a user token — in practice the service
 | `Session key invalid … code 452` when exchanging the token | The token is **already long-lived**; this product has no short-lived stage and nothing to exchange. Just paste it into `setup_token` and let the widget adopt it. Don't call `ig_exchange_token`. |
 | `UserInvalidCredentials` at the dashboard login | The account has no native Instagram password because it signs in through Facebook. Set one: Accounts Center → Password and security. |
 | `Failed to resolve 'graph.instagram.com'` in the log while every other row works | Your ISP's DNS refuses the name (a block). The widget notices and resolves it over HTTPS by itself — one warning in the log, then business as usual. Set `doh` to `off` if you would rather it didn't. |
+| Instagram website works but the API reports `WRONG_VERSION_NUMBER` | A network filter may reply to the TLS handshake with a plain HTTP block page. On direct connections the widget automatically retries once without sending the hostname in the handshake (SNI). It still requires a valid certificate for `graph.instagram.com`. This works independently of DNS fallback and leaves configured proxies and VPN rules untouched. |
 | `OAuthException: your account's future activity history off Meta technologies is currently turned off` | Turn **off** "Disconnect future activity" in Accounts Center → Your activity off Meta technologies. Leave it off — it breaks token refresh too. |
 
 Posts made before the account switched to professional never report insights, so their views can't be counted — the widget detects them once and skips them afterwards.
@@ -146,6 +147,7 @@ Per platform, under `providers.<name>`:
 | `client_id` / `client_secret` | youtube | — | From the Google OAuth client |
 | `redirect_uri` | tiktok, youtube | `http://localhost:8080/callback` | Must match the console exactly |
 | `setup_token` | instagram | — | Dashboard token; consumed on first run |
+| `proxy` | instagram | `""` | Follow the Windows manual proxy for HTTPS on each poll. Use `none` for direct access or set `http://host:port` or `socks5://host:port` for Instagram only. Direct requests keep the DNS fallback. |
 | `api_id` / `api_hash` | telegram | — | From my.telegram.org |
 | `channel` | telegram | — | `@username`, or `-100…` id for a private channel |
 | `proxy` | telegram | `""` | Empty = follow the Windows system proxy (for ISPs that block MTProto directly); `none` = force direct; or `socks5://host:port` |
@@ -283,6 +285,7 @@ Bot API не отдаёт ни просмотры постов, ни реакц�
 | `Session key invalid … code 452` при обмене токена | Токен **уже долгоживущий**; в этом продукте нет короткой стадии и менять нечего. Просто вставьте его в `setup_token`. `ig_exchange_token` вызывать не нужно. |
 | `UserInvalidCredentials` при логине в дашборде | У аккаунта нет собственного пароля Instagram, вход идёт через Facebook. Задайте пароль: Accounts Center → Пароль и безопасность. |
 | В логе `Failed to resolve 'graph.instagram.com'`, а остальные строки работают | DNS провайдера отвечает «нет такого имени» (блокировка). Виджет это замечает и сам резолвит имя через HTTPS — одно предупреждение в логе, дальше как обычно. Не хотите — `doh: "off"`. |
+| Сайт Instagram работает, а API выдаёт `WRONG_VERSION_NUMBER` | Сетевой фильтр может прислать обычную HTTP-страницу блокировки в ответ на попытку установить TLS-соединение. При прямом подключении виджет автоматически пробует ещё раз без передачи имени сервера в начале соединения (SNI). Сертификат по-прежнему должен быть действителен для `graph.instagram.com`. Повтор работает независимо от резервного DNS. Настройки прокси и правила VPN остаются без изменений. |
 | `OAuthException: your account's future activity history off Meta technologies is currently turned off` | Выключите «Disconnect future activity» в Accounts Center → Ваша активность вне технологий Meta. И не включайте обратно — это ломает и продление токена. |
 
 Посты, опубликованные до перехода аккаунта на профессиональный, статистику не отдают никогда, поэтому их просмотры не считаются — виджет определяет их один раз и дальше пропускает.
@@ -336,6 +339,7 @@ Bot API не отдаёт ни просмотры постов, ни реакц�
 | `client_id` / `client_secret` | youtube | — | Из OAuth-клиента Google |
 | `redirect_uri` | tiktok, youtube | `http://localhost:8080/callback` | Должен точно совпадать с консолью |
 | `setup_token` | instagram | — | Токен из дашборда, тратится при первом запуске |
+| `proxy` | instagram | `""` | При каждом опросе учитывать ручную настройку прокси Windows для HTTPS. Для прямого доступа укажите `none`, для отдельного прокси Instagram — `http://хост:порт` или `socks5://хост:порт`. При прямом подключении работает резервный DNS. |
 | `api_id` / `api_hash` | telegram | — | С my.telegram.org |
 | `channel` | telegram | — | `@имя`, либо id `-100…` для приватного канала |
 | `proxy` | telegram | `""` | Пусто = системный прокси Windows (если провайдер режет MTProto напрямую); `none` = принудительно напрямую; либо `socks5://host:port` |

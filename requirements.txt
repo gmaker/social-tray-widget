@@ -1,4 +1,4 @@
-requests
+requests[socks]
 pillow
 pystray
 telethon

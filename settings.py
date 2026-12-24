@@ -60,6 +60,7 @@ DEFAULTS: dict = {
             # The violet end of Instagram's gradient — its pink reads as another
             # red next to YouTube.
             "color":             [164, 91, 214],
+            "proxy":             "",   # Windows system proxy, "none", or HTTP/SOCKS URL
             "count_views":       True,
             "views_refresh_min": 15,   # paging over media is the expensive call
             "doh":               "",   # "" = system DNS, then DNS-over-HTTPS
