@@ -9,14 +9,18 @@ module gives `requests` a way through. The system resolver is asked first,
 exactly as before; only when it has no answer is the name looked up over
 HTTPS at a public resolver and the TCP connection made to that address. TLS
 is still negotiated and verified against the real hostname — the swap
-happens below it — so nothing about the security of the request changes.
+happens below it.
+
+Instagram can also opt in to a second TLS handshake without SNI when
+the first one receives a plaintext reply. This is separate from DNS.
+The HTTP host and the required certificate name stay the same.
 
     http = doh.session(setting)              # a requests.Session
     http.get("https://graph.instagram.com/v25.0/me", ...)
 
 `setting` (a provider's "doh" option):
     ""              fallback on: system DNS, then DoH when it refuses the name
-    "off" / "none"  a plain requests.Session — never resolve over HTTPS
+    "off" / "none"  system DNS only, never resolve over HTTPS
     "https://..."   your own resolver(s), space- or comma-separated; each must
                     speak the DNS JSON API (?name=&type=), as 1.1.1.1's
                     /dns-query and 8.8.8.8's /resolve do
@@ -37,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import ssl
 import time
 from socket import timeout as SocketTimeout
 
@@ -134,13 +139,51 @@ def resolve(host: str, resolvers: tuple) -> list:
 
 
 class _Connection(HTTPSConnection):
-    """HTTPSConnection whose TCP connect goes through `resolve`. Everything
-    above the socket — SNI, certificate check against `self.host`, the
-    request itself — is urllib3's own, untouched."""
+    """Direct HTTPS connections only. Requests manages proxy pools separately."""
 
-    doh_resolvers: tuple = RESOLVERS       # set per session by a subclass
+    doh_resolvers: tuple | None = RESOLVERS   # set per session by a subclass
+    retry_without_sni: str | None = None
+    _using_ip = False
+    _reported_retry = False
+
+    def connect(self) -> None:
+        try:
+            super().connect()
+            return
+        except ssl.SSLError as exc:
+            # Some filters answer ClientHello with an HTTP 403. Retry only
+            # this handshake failure, before any HTTP request has been sent.
+            # Leave certificate errors, proxies and custom TLS contexts alone.
+            if (getattr(exc, "reason", None) != "WRONG_VERSION_NUMBER"
+                    or self.host != self.retry_without_sni or self.port != 443
+                    or self.proxy or self._tunnel_host or self.ssl_context is not None
+                    or self.cert_reqs not in ("CERT_REQUIRED", ssl.CERT_REQUIRED)
+                    or self.assert_hostname is not None
+                    or self.server_hostname is not None
+                    or self.assert_fingerprint):
+                raise
+        self.close()
+        self._using_ip = True
+        self.assert_hostname = self.host
+        try:
+            super().connect()
+        finally:
+            self._using_ip = False
+            self.assert_hostname = self.server_hostname = None
+        if not self._reported_retry:
+            log.info("%s: TLS retry without SNI succeeded, certificate verified",
+                     self.host)
+            type(self)._reported_retry = True
 
     def _new_conn(self) -> socket.socket:
+        sock = self._dial() if self.doh_resolvers else super()._new_conn()
+        if self._using_ip:
+            # Python omits SNI for an IP literal. urllib3 still checks the
+            # certificate against assert_hostname before it sends the token.
+            self.server_hostname = sock.getpeername()[0]
+        return sock
+
+    def _dial(self) -> socket.socket:
         try:
             addrs = resolve(self._dns_host, self.doh_resolvers)
         except socket.gaierror as e:
@@ -168,25 +211,27 @@ class _Connection(HTTPSConnection):
 class _Adapter(HTTPAdapter):
     """Mounts the DoH-aware connection class on the https pools."""
 
-    def __init__(self, resolvers: tuple, **kw):
+    def __init__(self, resolvers: tuple | None,
+                 retry_without_sni: str | None = None, **kw):
         self._resolvers = resolvers
+        self._retry_without_sni = retry_without_sni
         super().__init__(**kw)
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
         super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
         conn_cls = type("DoHConnection", (_Connection,),
-                        {"doh_resolvers": self._resolvers})
+                        {"doh_resolvers": self._resolvers,
+                         "retry_without_sni": self._retry_without_sni})
         pool_cls = type("DoHConnectionPool", (HTTPSConnectionPool,),
                         {"ConnectionCls": conn_cls})
         self.poolmanager.pool_classes_by_scheme = {
             "http": HTTPConnectionPool, "https": pool_cls}
 
 
-def session(setting: str = "") -> requests.Session:
-    """A requests.Session with the fallback mounted for https, or a plain one
-    when `setting` turns it off. Raises ValueError on a bad setting."""
+def session(setting: str = "", *, retry_without_sni: str | None = None) -> requests.Session:
+    """Configure DNS fallback and an optional TLS retry for one exact host."""
     s = requests.Session()
     resolvers = resolvers_for(setting)
-    if resolvers:
-        s.mount("https://", _Adapter(resolvers))
+    if resolvers or retry_without_sni:
+        s.mount("https://", _Adapter(resolvers, retry_without_sni))
     return s

@@ -37,17 +37,18 @@ Both totals are cached for `views_refresh_min` minutes: Instagram's rate limit i
 "4800 x impressions per 24h", so a quiet account has a small budget and this is
 the only part of a poll costing more than one call.
 
-Every request goes through one requests.Session built by doh.session(): some
-ISPs block graph.instagram.com at the DNS level (their resolver answers "no
-such name" while the servers stay reachable), and that session falls back to
-resolving the name over HTTPS when the system resolver refuses it — TLS is
-still verified against the real hostname. See doh.py.
+Every request uses the same session, including token refresh. A proxy resolves
+the Graph API hostname remotely. Direct connections retain the DNS-over-HTTPS
+fallback and can retry a blocked handshake without SNI (see doh.py).
+TLS is always verified against graph.instagram.com.
 
 Config (settings.json -> providers.instagram):
     "setup_token":       dashboard token, adopted on first run and cleared
     "count_views":       default true; false keeps likes and comments but
                          skips the insights calls, leaving views at 0
     "views_refresh_min": default 15
+    "proxy":             default "" — follow the Windows system proxy;
+                         "none" forces direct, or supply an HTTP/SOCKS URL
     "doh":               default "" — system DNS, then DNS-over-HTTPS
                          (1.1.1.1 / 8.8.8.8) when it refuses the name;
                          "off" never; or your own resolver URL(s)
@@ -57,13 +58,16 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlsplit
 
 from .base import Metrics, Provider
 from .. import doh
+from ..proxy import https_proxy_url
 
 log = logging.getLogger("social.instagram")
 
 _API      = "https://graph.instagram.com"
+_HOST     = urlsplit(_API).hostname
 _VERSION  = "v25.0"
 _REFRESH  = f"{_API}/refresh_access_token"
 _ME       = f"{_API}/{_VERSION}/me"
@@ -113,14 +117,24 @@ class InstagramProvider(Provider):
         # One session for the row: keep-alive across a walk, and the
         # DNS-over-HTTPS fallback for resolvers that refuse graph.instagram.com.
         try:
-            self._http = doh.session(self.config.get("doh", ""))
+            self._http = doh.session(self.config.get("doh", ""),
+                                     retry_without_sni=_HOST)
         except ValueError as exc:
             log.error("instagram: %s — using the default (system DNS, then "
                       "DNS-over-HTTPS)", exc)
-            self._http = doh.session("")
+            self._http = doh.session("", retry_without_sni=_HOST)
+
+    def _configure_proxy(self) -> None:
+        # Pick up Windows proxy changes without restarting the tray process.
+        setting = (self.config.get("proxy") or "").strip()
+        proxy = https_proxy_url(setting, _HOST)
+        # Keep requests' normal environment handling when there is no override.
+        self._http.trust_env = not setting and not proxy
+        self._http.proxies = {"https": proxy} if proxy else {}
 
     # ── auth ────────────────────────────────────────────────────────────────
     def ensure_auth(self) -> bool:
+        self._configure_proxy()
         if self.tokens.access_token:
             if self._due_for_refresh():
                 self._refresh()
@@ -193,7 +207,9 @@ class InstagramProvider(Provider):
 
     # ── fetch ───────────────────────────────────────────────────────────────
     def fetch(self) -> Metrics:
-        if not self.tokens.is_valid() and not self.ensure_auth():
+        if self.tokens.is_valid():
+            self._configure_proxy()
+        elif not self.ensure_auth():
             return Metrics(ok=False, error="not authorised")
 
         r = self._http.get(_ME, params={
